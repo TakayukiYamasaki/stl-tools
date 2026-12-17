@@ -78,15 +78,15 @@ const samples = {
     g.translate(w / 2, h / 2);
     for (let i = 0; i < 6; i++) {
       g.save(); g.rotate(i * Math.PI / 3);
-      g.lineWidth = 16; g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -185); g.stroke();
-      g.lineWidth = 12;
-      for (const [at, len] of [[0.42, 62], [0.72, 46]]) {
+      g.lineWidth = 26; g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -185); g.stroke();
+      g.lineWidth = 18;
+      for (const [at, len] of [[0.40, 56], [0.70, 42]]) {
         const y = -185 * at;
         g.beginPath(); g.moveTo(0, y); g.lineTo(len * Math.sin(Math.PI / 3), y - len * Math.cos(Math.PI / 3)); g.moveTo(0, y); g.lineTo(-len * Math.sin(Math.PI / 3), y - len * Math.cos(Math.PI / 3)); g.stroke();
       }
       g.restore();
     }
-    g.beginPath(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + Math.PI / 6; g.lineTo(34 * Math.cos(a), 34 * Math.sin(a)); } g.closePath(); g.fill();
+    g.beginPath(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + Math.PI / 6; g.lineTo(40 * Math.cos(a), 40 * Math.sin(a)); } g.closePath(); g.fill();
   }),
   tree: () => sampleCanvas(320, 420, (g, w, h) => {
     const tier = (top, bottom, half) => { g.beginPath(); g.moveTo(w / 2, top); g.lineTo(w / 2 + half, bottom); g.lineTo(w / 2 - half, bottom); g.closePath(); g.fill(); };
