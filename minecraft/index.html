@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>マイクラ → STL 変換</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main>
+  <header class="site-head">
+    <a class="brand" href="../" aria-label="STL ツール ホーム"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><h1>マイクラ → STL 変換</h1></a>
+    <nav class="tools" aria-label="ツール切り替え"><a href="../">ホーム</a><a href="../minecraft/" aria-current="page">マイクラ → STL</a><a href="../image/">画像 → STL</a></nav>
+  </header>
+  <p class="lead">マインクラフト教育版(統合版)の <b>.mcstructure</b> を、3Dプリンタ用の STL に変換します。ファイルはこのパソコンの中だけで処理され、どこにも送信されません。</p>
+
+  <section>
+    <h2><span class="num">1</span>ファイルを選ぶ</h2>
+    <label id="drop">ここにファイルをドロップ、またはクリックして選択
+      <input type="file" id="file" accept=".mcstructure">
+    </label>
+    <div id="status" role="status"></div>
+    <details class="note">
+      <summary>マイクラ側の準備</summary>
+      <ol>
+        <li>出力したい作品のそばにストラクチャーブロックを置き、モードを「保存」にします。</li>
+        <li>白い枠が作品全体を囲むように、オフセットとサイズを調整します。</li>
+        <li>「エクスポート」で <code>.mcstructure</code> ファイルを書き出します。</li>
+      </ol>
+    </details>
+  </section>
+
+  <section id="step2" hidden>
+    <h2><span class="num">2</span>調整してダウンロード</h2>
+    <div class="cols">
+      <div>
+        <div class="row">1ブロック <input type="number" id="scale" value="5" min="0.5" max="100" step="0.5"> mm</div>
+        <div class="row"><label><input type="checkbox" id="shape" checked> ハーフブロックと階段の形を再現</label></div>
+        <div class="row"><label><input type="checkbox" id="bridge" checked> 角だけで接する部分を補強</label></div>
+        <div class="row"><label><input type="checkbox" id="base"> 土台を付ける</label> 厚さ <input type="number" id="baseMm" value="2" min="0.4" step="0.4"> mm</div>
+        <div><b>含めるブロック</b></div>
+        <div id="blocks"></div>
+        <p class="note">松明や花などの細かい物、水などは、最初は外してあります。チェックしたブロックは形を省略して立方体になります。</p>
+      </div>
+      <div>
+        <canvas id="view" aria-label="3Dプレビュー"></canvas>
+        <p class="note">ドラッグで回転、ホイールで拡大・縮小</p>
+        <div id="size"></div>
+        <div id="warn" class="warn"></div>
+        <div class="row"><button class="primary" id="download" disabled>STL をダウンロード</button></div>
+      </div>
+    </div>
+  </section>
+  <p class="foot">このツールは非公式のもので、Mojang Studios・Microsoft とは関係ありません。変換結果の正しさは保証できないため、印刷前にスライサーで形を確認してください。</p>
+</main>
+
+<script id="core">
+"use strict";
+// ===== 解析と形状生成(画面に依存しない部分) =====
+const utf8 = new TextDecoder();
+
+// ---- NBT(リトルエンディアン) ----
+class Nbt {
+  constructor(buf, p = 0) { this.b = buf; this.p = p; this.dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength); }
+  u8() { return this.b[this.p++]; }
+  i32() { const v = this.dv.getInt32(this.p, true); this.p += 4; return v; }
+  str() { const n = this.dv.getUint16(this.p, true); this.p += 2; return utf8.decode(this.b.subarray(this.p, this.p += n)); }
+  value(type) {
+    const p = this.p;
+    switch (type) {
+      case 1: this.p += 1; return this.dv.getInt8(p);
+      case 2: this.p += 2; return this.dv.getInt16(p, true);
+      case 3: return this.i32();
+      case 4: this.p += 8; return this.dv.getBigInt64(p, true);
+      case 5: this.p += 4; return this.dv.getFloat32(p, true);
+      case 6: this.p += 8; return this.dv.getFloat64(p, true);
+      case 7: { const n = this.i32(); return this.b.subarray(this.p, this.p += n); }
+      case 8: return this.str();
+      case 9: { const t = this.u8(), n = this.i32(), a = []; for (let i = 0; i < n; i++) a.push(this.value(t)); return a; }
+      case 10: { const o = {}; for (let t = this.u8(); t; t = this.u8()) { const k = this.str(); o[k] = this.value(t); } return o; }
+      case 11: { const n = this.i32(), a = []; for (let i = 0; i < n; i++) a.push(this.i32()); return a; }
+      case 12: { const n = this.i32(), a = []; for (let i = 0; i < n; i++) a.push(this.value(4)); return a; }
+      default: throw new Error("壊れたNBTデータです(tag " + type + ")");
+    }
+  }
+  root() { const t = this.u8(); this.str(); return this.value(t); }
+}
+
+// ---- モデル = { size:[sx,sy,sz], palette:[{name,states}], cells:Int32Array(-1は空) } ----
+const MAX_CELLS = 8e6;
+function emptyModel(size) {
+  const n = size[0] * size[1] * size[2];
+  if (!(n > 0)) throw new Error("範囲のサイズが正しくありません。");
+  if (n > MAX_CELLS) throw new Error("範囲が大きすぎます(最大 800万ブロック)。範囲を小さくしてください。");
+  return { size, palette: [], cells: new Int32Array(n).fill(-1) };
+}
+const cellIndex = (s, x, y, z) => (x * s[1] + y) * s[2] + z;
+
+function modelFromStructure(data) {
+  const root = new Nbt(data).root();
+  if (!root.size || !root.structure) throw new Error("ストラクチャの形式ではありません。");
+  const model = emptyModel(root.size);
+  const layer = root.structure.block_indices[0];
+  model.palette = root.structure.palette.default.block_palette;
+  for (let i = 0; i < model.cells.length; i++) model.cells[i] = layer[i] ?? -1;
+  return model;
+}
+
+const shortName = name => name.replace(/^minecraft:/, "");
+const DECORATION = /^(air|water|flowing_water|lava|flowing_lava|fire|soul_fire|structure_block|structure_void|barrier|light_block(_\d+)?|border_block|allow|deny|short_grass|tall_grass|tallgrass|fern|large_fern|deadbush|dandelion|yellow_flower|red_flower|poppy|blue_orchid|allium|azure_bluet|oxeye_daisy|cornflower|lily_of_the_valley|wither_rose|sunflower|lilac|rose_bush|peony|double_plant|vine|ladder|lever|redstone_wire|tripwire|web|lantern|soul_lantern|end_rod|seagrass|kelp|snow_layer)$|_(tulip|sapling|button|pressure_plate|sign|torch|rail|mushroom)$|^(torch|rail)$/;
+const isDefaultExcluded = name => DECORATION.test(shortName(name));
+
+// 1ブロックを 2×2×2 に分けたときに埋まる位置(ビット = x + 2*y + 4*z)
+function shapeMask(block, useShape) {
+  if (!useShape) return 255;
+  const name = shortName(block.name), s = block.states || {};
+  if (/slab/.test(name) && !/double/.test(name)) {
+    const top = s["minecraft:vertical_half"] === "top" || s.top_slot_bit === 1;
+    return top ? 0b11001100 : 0b00110011;
+  }
+  if (/_stairs$/.test(name)) {
+    const up = s.upside_down_bit ? 1 : 0, dir = s.weirdo_direction ?? 0;
+    let mask = up ? 0b11001100 : 0b00110011;
+    for (let x = 0; x < 2; x++) for (let z = 0; z < 2; z++) {
+      if ([x === 1, x === 0, z === 1, z === 0][dir]) mask |= 1 << (x + 2 * (1 - up) + 4 * z);
+    }
+    return mask;
+  }
+  return 255;
+}
+
+// ---- 形状生成 ----
+// グリッド = { n:[nx,ny,nz], at:[x座標[], y座標[], z座標[]](ブロック単位), v:Uint8Array }
+const MAX_VOXELS = 6e7;
+function makeGrid(at) {
+  const n = at.map(a => a.length - 1);
+  if (n[0] * n[1] * n[2] > MAX_VOXELS) throw new Error("モデルが細かすぎます。範囲を小さくするか、形の再現や補強をオフにしてください。");
+  return { n, at, v: new Uint8Array(n[0] * n[1] * n[2]) };
+}
+const gi = (g, x, y, z) => (z * g.n[1] + y) * g.n[0] + x;
+
+function voxelize(model, excluded, useShape) {
+  const masks = model.palette.map(b => excluded.has(b.name) ? 0 : shapeMask(b, useShape));
+  const s = model.size;
+  const lo = [Infinity, Infinity, Infinity], hi = [-1, -1, -1];
+  let half = false;
+  for (let x = 0; x < s[0]; x++) for (let y = 0; y < s[1]; y++) for (let z = 0; z < s[2]; z++) {
+    const m = masks[model.cells[cellIndex(s, x, y, z)]];
+    if (!m) continue;
+    if (m !== 255) half = true;
+    [x, y, z].forEach((c, i) => { lo[i] = Math.min(lo[i], c); hi[i] = Math.max(hi[i], c); });
+  }
+  if (hi[0] < 0) return null;
+  const k = half ? 2 : 1;
+  const grid = makeGrid(lo.map((l, i) => Array.from({ length: (hi[i] - l + 1) * k + 1 }, (_, j) => j / k)));
+  for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
+    const m = masks[model.cells[cellIndex(s, x, y, z)]];
+    if (!m) continue;
+    for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) for (let c = 0; c < k; c++) {
+      if (k === 1 || m & (1 << (a + 2 * b + 4 * c)))
+        grid.v[gi(grid, (x - lo[0]) * k + a, (y - lo[1]) * k + b, (z - lo[2]) * k + c)] = 1;
+    }
+  }
+  return grid;
+}
+
+// 面でつながっている塊の数
+function countParts(g) {
+  const seen = new Uint8Array(g.v.length), [nx, ny, nz] = g.n;
+  const stack = [];
+  let parts = 0;
+  for (let start = 0; start < g.v.length; start++) {
+    if (!g.v[start] || seen[start]) continue;
+    parts++;
+    seen[start] = 1;
+    stack.push(start);
+    while (stack.length) {
+      const i = stack.pop();
+      const x = i % nx, y = Math.floor(i / nx) % ny, z = Math.floor(i / (nx * ny));
+      for (const [ok, j] of [[x > 0, i - 1], [x < nx - 1, i + 1], [y > 0, i - nx], [y < ny - 1, i + nx], [z > 0, i - nx * ny], [z < nz - 1, i + nx * ny]]) {
+        if (ok && g.v[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+      }
+    }
+  }
+  return parts;
+}
+
+// 2×2×2 の中で、埋まっている部分か空いている部分が面でつながっていなければ、辺か頂点だけの接触がある
+const BAD = new Uint8Array(256);
+for (let m = 0; m < 256; m++) {
+  const connected = set => {
+    if (!set) return true;
+    let reach = set & -set, prev = 0;
+    while (reach !== prev) {
+      prev = reach;
+      for (let i = 0; i < 8; i++) if (reach & (1 << i)) for (const d of [1, 2, 4]) reach |= set & (1 << (i ^ d));
+    }
+    return reach === set;
+  };
+  BAD[m] = connected(m) && connected(255 ^ m) ? 0 : 1;
+}
+
+function badCorners(g) {
+  const [nx, ny, nz] = g.n, list = [];
+  const get = (x, y, z) => x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz ? g.v[gi(g, x, y, z)] : 0;
+  for (let z = 0; z <= nz; z++) for (let y = 0; y <= ny; y++) for (let x = 0; x <= nx; x++) {
+    let m = 0;
+    for (let i = 0; i < 8; i++) m |= get(x - 1 + (i & 1), y - 1 + ((i >> 1) & 1), z - 1 + (i >> 2)) << i;
+    if (BAD[m]) list.push([x, y, z]);
+  }
+  return list;
+}
+
+// 辺・頂点だけで接する箇所を、小さな柱で埋めて一体にする
+function bridge(g) {
+  if (!badCorners(g).length) return g;
+  // 補強の太さ(ブロック比)。薄い土台より太くならないようにする
+  const d = Math.min(0.1, ...g.at.flatMap(a => a.slice(1).map((v, i) => (v - a[i]) / 4)));
+  const at = g.at.map(a => {
+    const out = [a[0]];
+    for (let i = 1; i < a.length; i++) out.push(a[i - 1] + d, a[i] - d, a[i]);
+    return out;
+  });
+  const f = makeGrid(at);
+  for (let z = 0; z < f.n[2]; z++) for (let y = 0; y < f.n[1]; y++) for (let x = 0; x < f.n[0]; x++)
+    f.v[gi(f, x, y, z)] = g.v[gi(g, x / 3 | 0, y / 3 | 0, z / 3 | 0)];
+  for (let pass = 0; pass < 8; pass++) {
+    const bad = badCorners(f);
+    if (!bad.length) break;
+    for (const [x, y, z] of bad)
+      for (let c = z - 1; c <= z; c++) for (let b = y - 1; b <= y; b++) for (let a = x - 1; a <= x; a++)
+        if (a >= 0 && b >= 0 && c >= 0 && a < f.n[0] && b < f.n[1] && c < f.n[2]) f.v[gi(f, a, b, c)] = 1;
+  }
+  return f;
+}
+
+function addBase(g, thickness) {
+  const at = [g.at[0], [-thickness, ...g.at[1]], g.at[2]];
+  const b = makeGrid(at);
+  for (let z = 0; z < b.n[2]; z++) for (let y = 0; y < b.n[1]; y++) for (let x = 0; x < b.n[0]; x++)
+    b.v[gi(b, x, y, z)] = y === 0 ? 1 : g.v[gi(g, x, y - 1, z)];
+  return b;
+}
+
+// 外側の面だけを三角形にする。出力座標は mm、Z が上(マイクラの Y)
+const MAX_TRIANGLES = 3e6;
+const FACES = [
+  [[1,0,0], [[1,0,0],[1,1,0],[1,1,1],[1,0,1]]], [[-1,0,0], [[0,0,0],[0,0,1],[0,1,1],[0,1,0]]],
+  [[0,1,0], [[0,1,0],[0,1,1],[1,1,1],[1,1,0]]], [[0,-1,0], [[0,0,0],[1,0,0],[1,0,1],[0,0,1]]],
+  [[0,0,1], [[0,0,1],[1,0,1],[1,1,1],[0,1,1]]], [[0,0,-1], [[0,0,0],[0,1,0],[1,1,0],[1,0,0]]],
+];
+function meshGrid(g, scale) {
+  const [nx, ny, nz] = g.n;
+  const solid = (x, y, z) => x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz && g.v[gi(g, x, y, z)];
+  const eachFace = fn => {
+    for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+      if (!g.v[gi(g, x, y, z)]) continue;
+      for (const [d, quad] of FACES) if (!solid(x + d[0], y + d[1], z + d[2])) fn(x, y, z, quad);
+    }
+  };
+  let faces = 0;
+  eachFace(() => faces++);
+  if (faces * 2 > MAX_TRIANGLES) throw new Error("面の数が多すぎます。範囲を小さくしてください。");
+  const pos = new Float32Array(faces * 18);
+  const zLen = g.at[2][nz], y0 = g.at[1][0];
+  let p = 0;
+  eachFace((x, y, z, quad) => {
+    for (const i of [0, 1, 2, 0, 2, 3]) {
+      const c = quad[i];
+      pos[p++] = g.at[0][x + c[0]] * scale;
+      pos[p++] = (zLen - g.at[2][z + c[2]]) * scale;
+      pos[p++] = (g.at[1][y + c[1]] - y0) * scale;
+    }
+  });
+  return pos;
+}
+
+function triangleNormal(p, i) {
+  const ux = p[i+3]-p[i], uy = p[i+4]-p[i+1], uz = p[i+5]-p[i+2];
+  const vx = p[i+6]-p[i], vy = p[i+7]-p[i+1], vz = p[i+8]-p[i+2];
+  const n = [uy*vz - uz*vy, uz*vx - ux*vz, ux*vy - uy*vx];
+  const len = Math.hypot(...n) || 1;
+  return n.map(v => v / len);
+}
+
+function toStl(pos) {
+  const count = pos.length / 9;
+  const buf = new ArrayBuffer(84 + count * 50), dv = new DataView(buf);
+  dv.setUint32(80, count, true);
+  for (let t = 0, o = 84; t < count; t++, o += 50) {
+    const n = triangleNormal(pos, t * 9);
+    for (let i = 0; i < 3; i++) dv.setFloat32(o + i * 4, n[i], true);
+    for (let i = 0; i < 9; i++) dv.setFloat32(o + 12 + i * 4, pos[t * 9 + i], true);
+  }
+  return buf;
+}
+
+function build(model, opt) {
+  let grid = voxelize(model, opt.excluded, opt.shape);
+  if (!grid) return null;
+  if (opt.baseMm > 0) grid = addBase(grid, opt.baseMm / opt.scale);
+  const parts = countParts(grid);
+  if (opt.bridge) grid = bridge(grid);
+  const pos = meshGrid(grid, opt.scale);
+  const size = [0, 0, 0];
+  for (let i = 0; i < pos.length; i++) if (pos[i] > size[i % 3]) size[i % 3] = pos[i];
+  return { pos, size, parts, loose: countParts(grid) };
+}
+</script>
+
+<script id="ui">
+"use strict";
+// ===== 画面 =====
+const $ = id => document.getElementById(id);
+let model = null, mesh = null, fileBase = "model";
+
+function setStatus(text, isError) { $("status").textContent = text; $("status").classList.toggle("error", !!isError); }
+const nextFrame = () => new Promise(r => setTimeout(r, 20));
+function fail(err) { console.error(err); setStatus(err.message || String(err), true); }
+
+async function openFile(file) {
+  model = mesh = null;
+  $("step2").hidden = true;
+  setStatus("読み込み中…");
+  try {
+    if (!/\.mcstructure$/i.test(file.name)) throw new Error(".mcstructure ファイルを選んでください。");
+    const m = modelFromStructure(new Uint8Array(await file.arrayBuffer()));
+    fileBase = file.name.replace(/\.[^.]+$/, "");
+    setStatus(`「${file.name}」を読み込みました(${m.size.join("×")} ブロック)。`);
+    showModel(m);
+  } catch (err) { fail(err); }
+}
+
+function showModel(m) {
+  model = m;
+  const counts = new Map();
+  for (const c of m.cells) {
+    if (c < 0) continue;
+    const n = m.palette[c].name;
+    counts.set(n, (counts.get(n) || 0) + 1);
+  }
+  counts.delete("minecraft:air");
+  $("blocks").replaceChildren(...[...counts].sort((a, b) => b[1] - a[1]).map(([n, count]) => {
+    const label = document.createElement("label"), box = document.createElement("input"), num = document.createElement("small");
+    box.type = "checkbox";
+    box.value = n;
+    box.checked = !isDefaultExcluded(n);
+    num.textContent = count + "個";
+    label.append(box, shortName(n), num);
+    return label;
+  }));
+  $("step2").hidden = false;
+  view.reset();
+  rebuild();
+}
+
+let pending = 0;
+async function rebuild() {
+  if (!model) return;
+  const ticket = ++pending;
+  mesh = null;
+  $("download").disabled = true;
+  $("size").textContent = "形を作っています…";
+  $("warn").textContent = "";
+  await nextFrame();
+  if (ticket !== pending) return;
+  try {
+    const excluded = new Set(["minecraft:air"]);
+    for (const box of $("blocks").querySelectorAll("input")) if (!box.checked) excluded.add(box.value);
+    const scale = Number($("scale").value);
+    if (!(scale > 0)) throw new Error("1ブロックの大きさ(mm)を入力してください。");
+    mesh = build(model, {
+      excluded, scale, shape: $("shape").checked, bridge: $("bridge").checked,
+      baseMm: $("base").checked ? Number($("baseMm").value) : 0,
+    });
+    view.show(mesh);
+    if (!mesh) { $("size").textContent = "出力するブロックがありません。"; return; }
+    $("size").textContent = `仕上がりサイズ: 幅 ${fmt(mesh.size[0])} × 奥行 ${fmt(mesh.size[1])} × 高さ ${fmt(mesh.size[2])} mm(三角形 ${(mesh.pos.length / 9).toLocaleString()} 枚)`;
+    const warnings = [];
+    if (mesh.loose > 1) warnings.push(`離れたパーツが ${mesh.loose} 個あります。浮いている部分は印刷に失敗しやすいので、「土台を付ける」か、マイクラ側でつないでください。`);
+    else if (mesh.parts > 1) warnings.push("角だけで接していた部分を補強して一体にしました。細いので折れやすい場合があります。");
+    $("warn").textContent = warnings.join("\n");
+    $("download").disabled = false;
+  } catch (err) {
+    view.show(null);
+    $("size").textContent = "";
+    $("warn").textContent = err.message || String(err);
+  }
+}
+const fmt = v => Number(v.toFixed(1));
+
+// ---- プレビュー ----
+const view = (() => {
+  const canvas = $("view");
+  const gl = canvas.getContext("webgl");
+  if (!gl) return { reset() {}, show() {} };
+  const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, `
+    attribute vec3 p, n; uniform vec3 center; uniform float yaw, pitch, zoom, aspect, radius; varying float light;
+    vec3 turn(vec3 v) {
+      float c = cos(yaw), s = sin(yaw), a = cos(pitch), b = sin(pitch);
+      vec3 r = vec3(c*v.x - s*v.y, s*v.x + c*v.y, v.z);
+      return vec3(r.x, b*r.y + a*r.z, a*r.y - b*r.z);
+    }
+    void main() {
+      vec3 v = turn(p - center) / radius * zoom;
+      gl_Position = vec4(v.x / max(aspect, 1.0), v.y * min(aspect, 1.0), v.z / (zoom * 2.0), 1.0);
+      light = 0.45 + 0.55 * max(dot(turn(n), normalize(vec3(-0.4, 0.6, -0.7))), 0.0);
+    }`));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, `
+    precision mediump float; varying float light;
+    void main() { gl_FragColor = vec4(vec3(0.42, 0.68, 0.42) * light, 1.0); }`));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+  gl.enable(gl.DEPTH_TEST);
+  const u = name => gl.getUniformLocation(prog, name);
+  const buffers = { p: gl.createBuffer(), n: gl.createBuffer() };
+  let count = 0, center = [0, 0, 0], radius = 1, yaw, pitch, zoom;
+
+  function upload(name, data) {
+    const loc = gl.getAttribLocation(prog, name);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers[name]);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+  }
+  function draw() {
+    const w = canvas.clientWidth * devicePixelRatio, h = canvas.clientHeight * devicePixelRatio;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (!count) return;
+    gl.uniform3fv(u("center"), center);
+    gl.uniform1f(u("radius"), radius);
+    gl.uniform1f(u("yaw"), yaw);
+    gl.uniform1f(u("pitch"), pitch);
+    gl.uniform1f(u("zoom"), zoom);
+    gl.uniform1f(u("aspect"), canvas.width / canvas.height);
+    gl.drawArrays(gl.TRIANGLES, 0, count);
+  }
+  let drag = null;
+  canvas.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("pointerup", () => drag = null);
+  canvas.addEventListener("pointermove", e => {
+    if (!drag) return;
+    yaw += (e.clientX - drag[0]) * 0.01;
+    pitch = Math.max(-1.5, Math.min(1.5, pitch + (e.clientY - drag[1]) * 0.01));
+    drag = [e.clientX, e.clientY];
+    draw();
+  });
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    zoom = Math.max(0.3, Math.min(8, zoom * Math.exp(-e.deltaY * 0.001)));
+    draw();
+  }, { passive: false });
+  addEventListener("resize", draw);
+
+  const api = {
+    reset() { yaw = 0.6; pitch = 0.5; zoom = 0.95; },
+    show(m) {
+      count = m ? m.pos.length / 3 : 0;
+      if (m) {
+        const normals = new Float32Array(m.pos.length);
+        for (let i = 0; i < m.pos.length; i += 9) {
+          const n = triangleNormal(m.pos, i);
+          for (let k = 0; k < 9; k++) normals[i + k] = n[k % 3];
+        }
+        upload("p", m.pos);
+        upload("n", normals);
+        center = m.size.map(v => v / 2);
+        radius = Math.hypot(...center) || 1;
+      }
+      draw();
+    },
+  };
+  api.reset();
+  return api;
+})();
+
+// ---- 操作 ----
+$("file").addEventListener("change", e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ""; });
+for (const type of ["dragover", "dragleave", "drop"]) $("drop").addEventListener(type, e => {
+  e.preventDefault();
+  $("drop").classList.toggle("over", type === "dragover");
+  if (type === "drop" && e.dataTransfer.files[0]) openFile(e.dataTransfer.files[0]);
+});
+for (const type of ["dragover", "drop"]) addEventListener(type, e => e.preventDefault());
+for (const id of ["scale", "shape", "bridge", "base", "baseMm", "blocks"]) $(id).addEventListener("change", rebuild);
+
+$("download").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([toStl(mesh.pos)], { type: "model/stl" }));
+  a.download = (fileBase || "model") + ".stl";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>画像 → STL 変換</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<main>
+  <header class="site-head">
+    <a class="brand" href="../" aria-label="STL ツール ホーム"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><h1>画像 → STL 変換</h1></a>
+    <nav class="tools" aria-label="ツール切り替え"><a href="../">ホーム</a><a href="../minecraft/">マイクラ → STL</a><a href="../image/" aria-current="page">画像 → STL</a></nav>
+  </header>
+  <p class="lead">白黒の画像(JPG / PNG)を、厚みのある板に立ち上げた STL にします。雪の結晶や木のシルエットなど、オーナメント向けです。ファイルはこのパソコンの中だけで処理され、どこにも送信されません。</p>
+
+  <section>
+    <h2><span class="num">1</span>画像を選ぶ</h2>
+    <label id="drop">ここに画像をドロップ、またはクリックして選択
+      <input type="file" id="file" accept="image/png,image/jpeg">
+    </label>
+    <div class="samples">サンプル: <button type="button" id="sampleSnow">雪の結晶</button><button type="button" id="sampleTree">木</button></div>
+    <div id="status" role="status"></div>
+    <p class="note">白地に黒で描いた、くっきりしたシルエットが向いています。透明な部分は白として扱います。</p>
+  </section>
+
+  <section id="step2">
+    <h2><span class="num">2</span>調整してダウンロード</h2>
+    <div class="cols">
+      <div>
+        <label class="field">形にする色
+          <select id="mode"><option value="dark">黒い部分</option><option value="light">白い部分</option></select>
+        </label>
+        <label class="field">しきい値(黒と白の境目)
+          <input type="range" id="th" min="1" max="254" value="128">
+        </label>
+        <div class="pair">
+          <label class="field">長辺 (mm)<input type="number" id="width" value="60" min="5" max="250"></label>
+          <label class="field">厚み (mm)<input type="number" id="thick" value="2" min="0.4" max="30" step="0.2"></label>
+          <label class="field">細かさ (px)<input type="number" id="res" value="240" min="40" max="500" step="20"></label>
+          <label class="field">ごみ除去 (px)<input type="number" id="speck" value="6" min="0" max="500"></label>
+        </div>
+        <div class="field">立ち上がる形(黒い部分が板になります)</div>
+        <canvas id="mask" aria-label="形のプレビュー"></canvas>
+        <p class="note">細い線は、ノズル径(0.4mm)より細いと印刷できません。長辺60mmなら、線の太さは1mm以上が目安です。</p>
+      </div>
+      <div>
+        <canvas id="view" aria-label="3Dプレビュー"></canvas>
+        <p class="note">ドラッグで回転、ホイールで拡大・縮小</p>
+        <div id="size"></div>
+        <div id="warn" class="warn"></div>
+        <div class="row"><button class="primary" id="download" disabled>STL をダウンロード</button></div>
+      </div>
+    </div>
+  </section>
+  <p class="foot">変換結果の正しさは保証できないため、印刷前にスライサーで形を確認してください。STL は色を持てないので、色分けするときはパーツごとに別の STL を作ってください。</p>
+</main>
+
+<script src="core.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let source = null, fileBase = "model", mesh = null;
+
+function setStatus(text, isError) { $("status").textContent = text; $("status").classList.toggle("error", !!isError); }
+
+// ---- サンプル図形(黒で描いた形) ----
+function sampleCanvas(w, h, draw) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, w, h);
+  g.fillStyle = g.strokeStyle = "#000"; g.lineCap = "round"; g.lineJoin = "round";
+  draw(g, w, h);
+  return c;
+}
+const samples = {
+  snow: () => sampleCanvas(420, 420, (g, w, h) => {
+    g.translate(w / 2, h / 2);
+    for (let i = 0; i < 6; i++) {
+      g.save(); g.rotate(i * Math.PI / 3);
+      g.lineWidth = 16; g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -185); g.stroke();
+      g.lineWidth = 12;
+      for (const [at, len] of [[0.42, 62], [0.72, 46]]) {
+        const y = -185 * at;
+        g.beginPath(); g.moveTo(0, y); g.lineTo(len * Math.sin(Math.PI / 3), y - len * Math.cos(Math.PI / 3)); g.moveTo(0, y); g.lineTo(-len * Math.sin(Math.PI / 3), y - len * Math.cos(Math.PI / 3)); g.stroke();
+      }
+      g.restore();
+    }
+    g.beginPath(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3 + Math.PI / 6; g.lineTo(34 * Math.cos(a), 34 * Math.sin(a)); } g.closePath(); g.fill();
+  }),
+  tree: () => sampleCanvas(320, 420, (g, w, h) => {
+    const tier = (top, bottom, half) => { g.beginPath(); g.moveTo(w / 2, top); g.lineTo(w / 2 + half, bottom); g.lineTo(w / 2 - half, bottom); g.closePath(); g.fill(); };
+    tier(20, 150, 80); tier(100, 250, 112); tier(190, 350, 145);
+    g.fillRect(w / 2 - 22, 340, 44, 66);
+  }),
+};
+function useSample(kind) { fileBase = kind === "snow" ? "yuki-no-kesshou" : "ki"; source = samples[kind](); setStatus("サンプル図形を表示しています。"); update(); }
+
+// ---- 画像の読み込み ----
+function openFile(file) {
+  if (!/^image\/(png|jpeg)$/.test(file.type)) { setStatus("JPG か PNG の画像を選んでください。", true); return; }
+  const im = new Image();
+  im.onload = () => { source = im; fileBase = file.name.replace(/\.[^.]+$/, ""); setStatus("「" + file.name + "」を読み込みました(" + im.width + "×" + im.height + " px)。"); update(); };
+  im.onerror = () => setStatus("画像を読み込めませんでした。別のファイルを試してください。", true);
+  im.src = URL.createObjectURL(file);
+}
+$("file").addEventListener("change", e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ""; });
+for (const type of ["dragover", "dragleave", "drop"]) $("drop").addEventListener(type, e => {
+  e.preventDefault();
+  $("drop").classList.toggle("over", type === "dragover");
+  if (type === "drop" && e.dataTransfer.files[0]) openFile(e.dataTransfer.files[0]);
+});
+for (const type of ["dragover", "drop"]) addEventListener(type, e => e.preventDefault());
+$("sampleSnow").addEventListener("click", () => useSample("snow"));
+$("sampleTree").addEventListener("click", () => useSample("tree"));
+for (const id of ["th", "mode", "width", "thick", "res", "speck"]) $(id).addEventListener("input", schedule);
+
+// ---- 変換 ----
+let queued = false;
+function schedule() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; update(); }); }
+
+function update() {
+  if (!source) return;
+  mesh = null; $("download").disabled = true; $("warn").textContent = "";
+  const res = Math.max(40, Math.min(500, +$("res").value || 240));
+  const sc = Math.min(1, res / Math.max(source.width, source.height));
+  const w = Math.max(1, Math.round(source.width * sc)), h = Math.max(1, Math.round(source.height * sc));
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, w, h);
+  g.drawImage(source, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data, th = +$("th").value, wantDark = $("mode").value === "dark";
+  let mask = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const lum = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    mask[i] = (wantDark ? lum < th : lum >= th) ? 1 : 0;
+  }
+  mask = ImageStl.removeSpecks(mask, w, h, +$("speck").value || 0);
+  const cr = ImageStl.crop(mask, w, h);
+  const mc = $("mask"), mg = mc.getContext("2d");
+  if (!cr) {
+    mc.width = mc.height = 10; view.show(null);
+    $("size").textContent = "";
+    $("warn").textContent = "形が見つかりません。「形にする色」やしきい値を変えてください。";
+    return;
+  }
+  mc.width = cr.w; mc.height = cr.h;
+  const out = mg.createImageData(cr.w, cr.h), ink = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  const rgb = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(ink);
+  const col = rgb ? [parseInt(rgb[1], 16), parseInt(rgb[2], 16), parseInt(rgb[3], 16)] : [47, 125, 59];
+  for (let i = 0; i < cr.w * cr.h; i++) out.data.set(cr.mask[i] ? [...col, 255] : [0, 0, 0, 0], i * 4);
+  mg.putImageData(out, 0, 0);
+  const W = Math.max(5, +$("width").value || 60), T = Math.max(0.4, +$("thick").value || 2), big = Math.max(cr.w, cr.h);
+  const pos = ImageStl.buildMesh(cr.mask, cr.w, cr.h, W, T);
+  const size = [cr.w / big * W, cr.h / big * W, T];
+  mesh = { pos, size };
+  view.show(mesh);
+  const f = v => Number(v.toFixed(1));
+  $("size").textContent = "仕上がりサイズ: 幅 " + f(size[0]) + " × 縦 " + f(size[1]) + " × 厚み " + f(size[2]) + " mm(三角形 " + (pos.length / 9).toLocaleString() + " 枚)";
+  $("download").disabled = false;
+}
+
+$("download").addEventListener("click", () => {
+  if (!mesh) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([ImageStl.toBinaryStl(mesh.pos)], { type: "model/stl" }));
+  a.download = (fileBase || "model") + ".stl";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+// ---- 3Dプレビュー(マイクラ → STL と同じ操作) ----
+const view = (() => {
+  const canvas = $("view");
+  const gl = canvas.getContext("webgl");
+  if (!gl) return { reset() {}, show() {} };
+  const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, `
+    attribute vec3 p, n; uniform vec3 center; uniform float yaw, pitch, zoom, aspect, radius; varying float light;
+    vec3 turn(vec3 v) {
+      float c = cos(yaw), s = sin(yaw), a = cos(pitch), b = sin(pitch);
+      vec3 r = vec3(c*v.x - s*v.y, s*v.x + c*v.y, v.z);
+      return vec3(r.x, b*r.y + a*r.z, a*r.y - b*r.z);
+    }
+    void main() {
+      vec3 v = turn(p - center) / radius * zoom;
+      gl_Position = vec4(v.x / max(aspect, 1.0), v.y * min(aspect, 1.0), v.z / (zoom * 2.0), 1.0);
+      light = 0.45 + 0.55 * max(dot(turn(n), normalize(vec3(-0.4, 0.6, -0.7))), 0.0);
+    }`));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, `
+    precision mediump float; varying float light;
+    void main() { gl_FragColor = vec4(vec3(0.42, 0.68, 0.42) * light, 1.0); }`));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+  gl.enable(gl.DEPTH_TEST);
+  const u = name => gl.getUniformLocation(prog, name);
+  const buffers = { p: gl.createBuffer(), n: gl.createBuffer() };
+  let count = 0, center = [0, 0, 0], radius = 1, yaw, pitch, zoom;
+
+  function upload(name, data) {
+    const loc = gl.getAttribLocation(prog, name);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers[name]);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+  }
+  function draw() {
+    const w = canvas.clientWidth * devicePixelRatio, h = canvas.clientHeight * devicePixelRatio;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (!count) return;
+    gl.uniform3fv(u("center"), center);
+    gl.uniform1f(u("radius"), radius);
+    gl.uniform1f(u("yaw"), yaw);
+    gl.uniform1f(u("pitch"), pitch);
+    gl.uniform1f(u("zoom"), zoom);
+    gl.uniform1f(u("aspect"), canvas.width / canvas.height);
+    gl.drawArrays(gl.TRIANGLES, 0, count);
+  }
+  let drag = null;
+  canvas.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("pointerup", () => drag = null);
+  canvas.addEventListener("pointermove", e => {
+    if (!drag) return;
+    yaw += (e.clientX - drag[0]) * 0.01;
+    pitch = Math.max(-1.5, Math.min(1.5, pitch + (e.clientY - drag[1]) * 0.01));
+    drag = [e.clientX, e.clientY];
+    draw();
+  });
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    zoom = Math.max(0.3, Math.min(8, zoom * Math.exp(-e.deltaY * 0.001)));
+    draw();
+  }, { passive: false });
+  addEventListener("resize", draw);
+
+  const api = {
+    reset() { yaw = 0.3; pitch = 0.9; zoom = 0.95; },
+    show(m) {
+      count = m ? m.pos.length / 3 : 0;
+      if (m) {
+        const normals = new Float32Array(m.pos.length), P = m.pos;
+        for (let i = 0; i < P.length; i += 9) {
+          const ux = P[i + 3] - P[i], uy = P[i + 4] - P[i + 1], uz = P[i + 5] - P[i + 2];
+          const vx = P[i + 6] - P[i], vy = P[i + 7] - P[i + 1], vz = P[i + 8] - P[i + 2];
+          let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+          const l = Math.hypot(nx, ny, nz) || 1;
+          for (let k = 0; k < 3; k++) { normals[i + k * 3] = nx / l; normals[i + k * 3 + 1] = ny / l; normals[i + k * 3 + 2] = nz / l; }
+        }
+        upload("p", P);
+        upload("n", normals);
+        center = m.size.map(v => v / 2);
+        radius = Math.hypot(...center) || 1;
+      }
+      draw();
+    },
+  };
+  api.reset();
+  return api;
+})();
+
+useSample("snow");
+</script>
+</body>
+</html>
