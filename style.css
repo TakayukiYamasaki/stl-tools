@@ -19,7 +19,7 @@
   .tools a:hover { border-color:var(--accent); color:var(--accent); }
   .tools a[aria-current="page"] { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:600; }
   .lead, .note { color:var(--sub); margin:0 0 12px; }
-  .lead { margin:0; }
+  .lead { margin-top:16px; }
   .note { font-size:13px; margin:8px 0 0; }
   section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-top:16px; }
   [hidden] { display:none !important; }
@@ -63,13 +63,3 @@
   .field select { width:100%; }
   .pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   #mask { width:100%; max-height:150px; object-fit:contain; display:block; background:var(--view); border:1px solid var(--line); border-radius:6px; image-rendering:pixelated; }
-  /* 説明の図 */
-  :root { --fig-side:color-mix(in srgb, var(--accent) 55%, #000); --fig-l:color-mix(in srgb, var(--accent) 70%, #000); --fig-r:color-mix(in srgb, var(--accent) 50%, #000); }
-  .intro { display:flex; flex-wrap:wrap; align-items:center; gap:16px 32px; margin-top:16px; }
-  .intro .lead { flex:1 1 320px; }
-  .fig { flex:0 1 360px; margin:0; color:var(--ink); }
-  .fig svg { display:block; width:100%; height:auto; }
-  .fig figcaption { margin-top:4px; font-size:12px; color:var(--sub); }
-  .ft-t { font-size:12px; fill:currentColor; }
-  .ft-t.acc { fill:var(--accent); font-weight:600; }
-  .fc-t { fill:var(--accent); } .fc-l { fill:var(--fig-l); } .fc-r { fill:var(--fig-r); }
