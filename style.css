@@ -19,7 +19,7 @@
   .tools a:hover { border-color:var(--accent); color:var(--accent); }
   .tools a[aria-current="page"] { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:600; }
   .lead, .note { color:var(--sub); margin:0 0 12px; }
-  .lead { margin-top:16px; max-width:65ch; }
+  .lead { margin-top:16px; }
   .note { font-size:13px; margin:8px 0 0; }
   section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-top:16px; }
   [hidden] { display:none !important; }
